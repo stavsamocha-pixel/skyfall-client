@@ -1,0 +1,51 @@
+{
+  "name": "skyfall-client",
+  "productName": "Skyfall",
+  "version": "1.1.0",
+  "description": "Skyfall for your computer",
+  "author": "Stav Samocha",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test.cjs",
+    "dist": "node build.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.skyfall.client",
+    "productName": "Skyfall",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "updater.cjs",
+      "offline.html"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "npmRebuild": false,
+    "electronLanguages": [
+      "en",
+      "en-US"
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
+    },
+    "win": {
+      "icon": "build/icon-win.png"
+    },
+    "mac": {
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.role-playing-games",
+      "identity": null
+    }
+  }
+}

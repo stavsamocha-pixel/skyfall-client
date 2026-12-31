@@ -1,0 +1,104 @@
+# Builds the program on GitHub's own Mac and Windows computers, starts it there, and only then puts it out as the newest version.
+# When: package.json has a new version, by hand, or on the 3rd of each month, when there is a new Electron (the browser inside:
+# that is what keeps the program working on new versions of Windows and macOS, and safe).
+name: Release
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '20 6 3 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      go: ${{ steps.plan.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = schedule ] && [ "$(npm view electron version)" != "$(node -p "require('./package.json').devDependencies.electron")" ]; then
+            npm install --save-dev --save-exact --ignore-scripts "electron@latest"
+            npm version patch --no-git-tag-version
+            git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
+            git checkout -B next; git commit -qam "Newest Electron"; git push -f origin next
+          fi
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"; echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "go=no"; else echo "go=yes"; fi >> "$GITHUB_OUTPUT"
+  mac:
+    needs: plan
+    if: needs.plan.outputs.go == 'yes'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && node build.cjs mac
+      - name: Unpack it like a player and start it
+        run: |
+          mkdir ~/try && ditto -xk dist/Skyfall-Mac.zip ~/try
+          codesign --verify --deep --verbose ~/try/Skyfall.app
+          open ~/try/Skyfall.app; sleep 25
+          pgrep -fl "try/Skyfall.app/Contents/MacOS/Skyfall"
+          pgrep -f "Skyfall Helper \(Renderer\)"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: dist/*.zip, compression-level: 0 }
+  windows:
+    needs: plan
+    if: needs.plan.outputs.go == 'yes'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -q && sudo apt-get install -qy nsis && npm ci && node build.cjs win
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*.exe, compression-level: 0 }
+  try-windows:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: windows }
+      - name: Install it, start it, install over it while it runs, remove it
+        shell: pwsh
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\Skyfall\Skyfall.exe"
+          function Running { @(Get-Process Skyfall -ErrorAction SilentlyContinue).Count }
+          Start-Process .\Skyfall-Windows.exe -ArgumentList '/S' -Wait
+          if (!(Test-Path $exe)) { throw 'not installed' }
+          if (!(Test-Path "$env:USERPROFILE\Desktop\Skyfall.lnk")) { throw 'no icon on the desktop' }
+          Start-Process $exe; Start-Sleep 25
+          if ((Running) -lt 3) { throw "does not run: $(Running)" }
+          Start-Process .\Skyfall-Windows.exe; Start-Sleep 60   # as an update: with its bar, and it starts the game again
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Skyfall.new") { throw 'left half-way' }
+          if ((Running) -lt 3) { throw "did not start again: $(Running)" }
+          Start-Process "$env:LOCALAPPDATA\Programs\Skyfall\Uninstall Skyfall.exe" -ArgumentList '/S' -Wait; Start-Sleep 10
+          if (Test-Path $exe) { throw 'not removed' }
+  release:
+    needs: [plan, mac, try-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          V: v${{ needs.plan.outputs.version }}
+        run: |
+          node latest.cjs out
+          git push origin HEAD:main
+          gh release create "$V" out/* --latest --target "${{ needs.plan.outputs.sha }}" --title "Skyfall $V" --notes "Skyfall for Mac and Windows. Mac: Skyfall-Mac.zip (Apple chips) or Skyfall-Mac-Intel.zip. Windows: Skyfall-Windows.exe."
