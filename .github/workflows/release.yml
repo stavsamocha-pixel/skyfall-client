@@ -35,36 +35,34 @@ jobs:
           v=$(node -p "require('./package.json').version")
           echo "version=$v" >> "$GITHUB_OUTPUT"; echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" >/dev/null 2>&1; then echo "go=no"; else echo "go=yes"; fi >> "$GITHUB_OUTPUT"
-  mac:
+  mac:   # built and signed on Linux: GitHub is often out of Macs and gives up after 15 minutes
     needs: plan
     if: needs.plan.outputs.go == 'yes'
-    runs-on: macos-15-intel   # GitHub is often out of Macs with Apple chips and gives up after 15 minutes; both kinds are built here
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm ci && node build.cjs mac
+      - run: cargo install apple-codesign --locked --version 0.29.0 && npm ci && node build.cjs mac
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: dist/*.zip, compression-level: 0 }
+  try-mac:
+    needs: mac
+    runs-on: macos-15-intel
+    outputs:
+      started: ${{ steps.here.outputs.started }}
+    steps:
+      - id: here
+        run: echo "started=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with: { name: mac }
       - name: Unpack both like a player and start the one for this Mac
         run: |
-          mkdir ~/apple ~/try && ditto -xk dist/Skyfall-Mac.zip ~/apple && ditto -xk dist/Skyfall-Mac-Intel.zip ~/try
+          mkdir ~/apple ~/try && ditto -xk Skyfall-Mac.zip ~/apple && ditto -xk Skyfall-Mac-Intel.zip ~/try
           codesign --verify --deep --verbose ~/apple/Skyfall.app
           codesign --verify --deep --verbose ~/try/Skyfall.app
           lipo -archs ~/apple/Skyfall.app/Contents/MacOS/Skyfall | grep arm64
-          open ~/try/Skyfall.app; sleep 25
-          pgrep -fl "try/Skyfall.app/Contents/MacOS/Skyfall"
-          pgrep -f "Skyfall Helper \(Renderer\)"
-      - uses: actions/upload-artifact@v4
-        with: { name: mac, path: dist/*.zip, compression-level: 0 }
-  try-apple:   # the release does not wait for this one: look at it when it is red
-    needs: mac
-    runs-on: macos-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: mac }
-      - name: Start the one for Apple chips
-        run: |
-          mkdir ~/try && ditto -xk Skyfall-Mac.zip ~/try
           open ~/try/Skyfall.app; sleep 25
           pgrep -fl "try/Skyfall.app/Contents/MacOS/Skyfall"
           pgrep -f "Skyfall Helper \(Renderer\)"
@@ -102,7 +100,9 @@ jobs:
           Start-Process "$env:LOCALAPPDATA\Programs\Skyfall\Uninstall Skyfall.exe" -ArgumentList '/S' -Wait; Start-Sleep 10
           if (Test-Path $exe) { throw 'not removed' }
   release:
-    needs: [plan, mac, try-windows]
+    needs: [plan, mac, try-windows, try-mac]
+    # A trial that fails stops the release. When GitHub had no Mac to try it on, only a version somebody pushed goes out, never the monthly one.
+    if: always() && needs.mac.result == 'success' && needs.try-windows.result == 'success' && (needs.try-mac.result == 'success' || (needs.try-mac.outputs.started != 'yes' && github.event_name != 'schedule'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
