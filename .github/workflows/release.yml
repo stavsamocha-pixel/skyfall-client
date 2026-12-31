@@ -38,22 +38,36 @@ jobs:
   mac:
     needs: plan
     if: needs.plan.outputs.go == 'yes'
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # GitHub is often out of Macs with Apple chips and gives up after 15 minutes; both kinds are built here
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci && node build.cjs mac
-      - name: Unpack it like a player and start it
+      - name: Unpack both like a player and start the one for this Mac
         run: |
-          mkdir ~/try && ditto -xk dist/Skyfall-Mac.zip ~/try
+          mkdir ~/apple ~/try && ditto -xk dist/Skyfall-Mac.zip ~/apple && ditto -xk dist/Skyfall-Mac-Intel.zip ~/try
+          codesign --verify --deep --verbose ~/apple/Skyfall.app
           codesign --verify --deep --verbose ~/try/Skyfall.app
+          lipo -archs ~/apple/Skyfall.app/Contents/MacOS/Skyfall | grep arm64
           open ~/try/Skyfall.app; sleep 25
           pgrep -fl "try/Skyfall.app/Contents/MacOS/Skyfall"
           pgrep -f "Skyfall Helper \(Renderer\)"
       - uses: actions/upload-artifact@v4
         with: { name: mac, path: dist/*.zip, compression-level: 0 }
+  try-apple:   # the release does not wait for this one: look at it when it is red
+    needs: mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: mac }
+      - name: Start the one for Apple chips
+        run: |
+          mkdir ~/try && ditto -xk Skyfall-Mac.zip ~/try
+          open ~/try/Skyfall.app; sleep 25
+          pgrep -fl "try/Skyfall.app/Contents/MacOS/Skyfall"
+          pgrep -f "Skyfall Helper \(Renderer\)"
   windows:
     needs: plan
     if: needs.plan.outputs.go == 'yes'
